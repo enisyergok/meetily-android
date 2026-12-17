@@ -87,8 +87,11 @@ class Store(context: Context) {
     fun groqKey(): String = prefs.getString("groq_key", "") ?: ""
     fun setGroqKey(v: String) = prefs.edit().putString("groq_key", v).apply()
 
-    fun nvidiaModel(): String = prefs.getString("nvidia_model", DEFAULT_NVIDIA_MODEL) ?: DEFAULT_NVIDIA_MODEL
-    fun setNvidiaModel(v: String) = prefs.edit().putString("nvidia_model", v).apply()
+    fun claudeKey(): String = prefs.getString("claude_key", "") ?: ""
+    fun setClaudeKey(v: String) { prefs.edit().putString("claude_key", v).apply(); Api.claudeKey = v }
+
+    fun claudeModel(): String = prefs.getString("claude_model", DEFAULT_CLAUDE_MODEL) ?: DEFAULT_CLAUDE_MODEL
+    fun setClaudeModel(v: String) = prefs.edit().putString("claude_model", v).apply()
 
     fun list(): List<Meeting> {
         val raw = prefs.getString("meetings", "[]") ?: "[]"
@@ -124,6 +127,6 @@ class Store(context: Context) {
     fun nextId(): Long = (list().maxOfOrNull { it.id } ?: 0L) + 1L
 
     companion object {
-        const val DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
+        const val DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
     }
 }

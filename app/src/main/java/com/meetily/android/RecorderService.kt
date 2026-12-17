@@ -272,14 +272,6 @@ class RecorderService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(this, RecorderService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            this, 1, stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         return NotificationCompat.Builder(this, getString(R.string.notif_channel))
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.notif_recording))
@@ -287,7 +279,6 @@ class RecorderService : Service() {
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setSilent(true)
-            .addAction(0, getString(R.string.notif_stop), stopPendingIntent)
             .build()
     }
 

@@ -21,11 +21,9 @@ data class SummaryResult(
 
 object Api {
 
-    // NVIDIA anahtari uygulamaya gomulu (kullanicinin sagladigi).
-    // Guvenlik notu: repo PUBLIC ise bu gorunur olur; gerekirse NVIDIA panelinden yenile.
-    private const val NVIDIA_KEY =
-        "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"
-    private const val NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+    // Anahtar koda yazilmaz; Ayarlar ekranindan girilir.
+    @Volatile var claudeKey: String = ""
+    private const val CLAUDE_URL = "https://api.anthropic.com/v1/messages"
     private const val GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 
     private val http = OkHttpClient.Builder()
@@ -79,29 +77,26 @@ Eger bir alan yoksa bos birak ama JSON yapisini koru."""
     }
 
     private fun chat(system: String, user: String, model: String): Result<String> {
+        if (claudeKey.isBlank()) return Result.failure(Exception("Claude API anahtari yok. Ayarlar'dan ekleyin."))
         return try {
-            val messages = JSONArray()
-                .put(JSONObject().put("role", "system").put("content", system))
-                .put(JSONObject().put("role", "user").put("content", user))
             val payload = JSONObject().apply {
                 put("model", model)
-                put("messages", messages)
-                put("temperature", 0.3)
-                put("max_tokens", 2048)
-                put("stream", false)
+                put("max_tokens", 8000)
+                put("system", system)
+                put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", user)))
             }
             val req = Request.Builder()
-                .url(NVIDIA_URL)
-                .addHeader("Authorization", "Bearer $NVIDIA_KEY")
-                .addHeader("Accept", "application/json")
+                .url(CLAUDE_URL)
+                .addHeader("x-api-key", claudeKey)
+                .addHeader("anthropic-version", "2023-06-01")
                 .post(payload.toString().toRequestBody(JSON))
                 .build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return Result.failure(Exception("NVIDIA hatasi ${resp.code}: ${resp.body?.string()}"))
-                val obj = JSONObject(resp.body?.string() ?: "{}")
-                val content = obj.optJSONArray("choices")?.optJSONObject(0)
-                    ?.optJSONObject("message")?.optString("content", "") ?: ""
-                if (content.isBlank()) Result.failure(Exception("NVIDIA bos yanit dondurdu.")) else Result.success(content)
+                if (!resp.isSuccessful) return Result.failure(Exception("Claude hatasi ${resp.code}: ${resp.body?.string()?.take(300)}"))
+                val blocks = JSONObject(resp.body?.string() ?: "{}").optJSONArray("content") ?: JSONArray()
+                val text = (0 until blocks.length()).map { blocks.getJSONObject(it) }
+                    .filter { it.optString("type") == "text" }.joinToString("") { it.optString("text") }
+                if (text.isBlank()) Result.failure(Exception("Claude bos yanit dondurdu.")) else Result.success(text)
             }
         } catch (e: Exception) { Result.failure(e) }
     }
@@ -174,7 +169,7 @@ object ApiTimed {
 
 
 object ApiDiar {
-    fun transcribe(file: File, groqKey: String, language: String = "tr"): Result<String> {
+    fun transcribe(file: File, groqKey: String, language: String = "tr", offsetSec: Int = 0): Result<String> {
         if (groqKey.isBlank()) return Result.failure(Exception("Groq anahtari yok."))
         if (!file.exists() || file.length() == 0L) return Result.failure(Exception("Dosya bos."))
         return try {
@@ -198,7 +193,7 @@ object ApiDiar {
                 val sb = StringBuilder()
                 for (i in 0 until segs.length()) {
                     val s = segs.getJSONObject(i)
-                    val t = s.optDouble("start", 0.0).toInt()
+                    val t = s.optDouble("start", 0.0).toInt() + offsetSec
                     sb.append(String.format("[%02d:%02d] K%d: %s", t / 60, t % 60, spk[i] + 1, s.optString("text", "").trim())).append("\n")
                 }
                 Result.success(sb.toString().trim())
@@ -207,34 +202,38 @@ object ApiDiar {
     }
 }
 
-object Embed {
-    private const val NVIDIA_KEY = "    private const val NVIDIA_KEY ="
-    private const val EMBED_URL = "https://integrate.api.nvidia.com/v1/embeddings"
-    private const val MODEL = "nvidia/nv-embedqa-e5-v5"
-    
-    fun embed(text: String): Result<List<Float>> {
-        return try {
-            val body = org.json.JSONObject().apply {
-                put("input", listOf(text))
-                put("model", MODEL)
-                put("input_type", "passage")
+// 25 MB siniri: 16 kHz mono WAV'i 10 dakikalik parcalara boler.
+object LongTranscribe {
+    private const val CHUNK = 16000 * 2 * 600
+
+    fun run(file: File, groqKey: String): Result<String> {
+        if (file.length() <= CHUNK + 44) return ApiDiar.transcribe(file, groqKey)
+        val parts = StringBuilder()
+        val tmp = File(file.parentFile, "chunk_tmp.wav")
+        try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                var pos = 44L
+                var index = 0
+                while (pos < raf.length()) {
+                    val len = minOf(CHUNK.toLong(), raf.length() - pos).toInt()
+                    val data = ByteArray(len)
+                    raf.seek(pos); raf.readFully(data)
+                    tmp.outputStream().use { it.write(header(len)); it.write(data) }
+                    val r = ApiDiar.transcribe(tmp, groqKey, offsetSec = index * 600)
+                    val text = r.getOrElse { return Result.failure(it) }
+                    parts.append(text).append("\n")
+                    pos += len; index++
+                }
             }
-            val req = okhttp3.Request.Builder()
-                .url(EMBED_URL)
-                .addHeader("Authorization", "Bearer $NVIDIA_KEY")
-                .addHeader("Content-Type", "application/json")
-                .post(body.toString().toRequestBody("application/json".toMediaTypeOrNull()))
-                .build()
-            val client = okhttp3.OkHttpClient.Builder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return Result.failure(Exception("Embed ${r.code}"))
-                val o = org.json.JSONObject(r.body?.string() ?: "{}")
-                val arr = o.optJSONArray("data")
-                if (arr == null || arr.length() == 0) return Result.failure(Exception("No embedding"))
-                val emb = arr.getJSONObject(0).optJSONArray("embedding")
-                if (emb == null) return Result.failure(Exception("No embedding"))
-                Result.success((0 until emb.length()).map { emb.getDouble(it).toFloat() })
-            }
-        } catch (e: Exception) { Result.failure(e) }
+        } catch (e: Exception) { return Result.failure(e) } finally { tmp.delete() }
+        return Result.success(parts.toString().trim())
+    }
+
+    private fun header(n: Int): ByteArray {
+        val b = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36 + n).put("WAVEfmt ".toByteArray())
+        b.putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+        b.put("data".toByteArray()).putInt(n)
+        return b.array()
     }
 }

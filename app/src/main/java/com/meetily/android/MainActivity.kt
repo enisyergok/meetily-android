@@ -159,29 +159,41 @@ class AppState(val store: Store, val scope: CoroutineScope) {
 
     fun stopRecording() {
         val svc = service ?: return; val id = selectedId ?: return
-        val elapsed = svc.elapsedMillis.value; val file = svc.stopRecording()
-        store.update(id) { it.durationMs = elapsed; it.status = Meeting.STATUS_TRANSCRIBING }
-        processing = true; procStep = "WAV yaziliyor"; procProgress = 0.1f
+        val elapsed = svc.elapsedMillis.value; svc.stopRecording()
+        store.update(id) { it.durationMs = elapsed }
+        process(id)
+    }
+
+    var lastError by mutableStateOf<String?>(null)
+
+    fun process(id: Long) {
+        if (processing) return
+        processing = true; lastError = null
         scope.launch {
-            withContext(Dispatchers.IO) {
-                val key = store.groqKey()
-                procStep = if (key.isBlank()) "Groq anahtari yok - transkript atlanıyor" else "Whisper ile transkript"
-                procProgress = 0.3f
-                val tr = if (file != null && key.isNotBlank()) ApiDiar.transcribe(file, key).getOrNull().orEmpty() else ""
-                store.update(id) { it.transcript = tr; it.status = Meeting.STATUS_SUMMARIZING }
-                procStep = "NVIDIA ile ozet"; procProgress = 0.6f
-                if (tr.isNotBlank()) {
-                    Api.summarize(tr, store.nvidiaModel()).getOrNull()?.let { r ->
-                        store.update(id) {
-                            it.summary = r.summary; it.topicsJson = Api.toJsonArray(r.topics)
-                            it.actionsJson = Api.toJsonArrayActions(r.actions); it.decisionsJson = Api.toJsonArray(r.decisions)
-                            it.status = Meeting.STATUS_DONE
-                        }
-                    } ?: store.update(id) { it.status = Meeting.STATUS_DONE }
-                } else store.update(id) { it.status = Meeting.STATUS_DONE }
+            val error: String? = withContext(Dispatchers.IO) {
+                var m = store.get(id) ?: return@withContext "Not bulunamadi"
+                if (m.transcript.isBlank()) {
+                    val key = store.groqKey()
+                    if (key.isBlank()) return@withContext "Groq anahtari yok. Ayarlar'dan ekleyin."
+                    procStep = "Döküm hazırlanıyor"
+                    store.update(id) { it.status = Meeting.STATUS_TRANSCRIBING }
+                    val t = LongTranscribe.run(File(m.audioPath), key)
+                    val text = t.getOrElse { return@withContext it.message ?: "Döküm başarısız" }
+                    store.update(id) { it.transcript = text }
+                    m = store.get(id) ?: return@withContext "Not bulunamadi"
+                }
+                procStep = "Claude özetliyor"
+                store.update(id) { it.status = Meeting.STATUS_SUMMARIZING }
+                val r = Api.summarize(m.transcript, store.claudeModel()).getOrElse { return@withContext it.message ?: "Özet başarısız" }
+                store.update(id) {
+                    it.summary = r.summary; it.topicsJson = Api.toJsonArray(r.topics)
+                    it.actionsJson = Api.toJsonArrayActions(r.actions); it.decisionsJson = Api.toJsonArray(r.decisions)
+                }
+                null
             }
-            procProgress = 1f; procStep = "Tamamlandi"; delay(500)
-            processing = false; procStep = ""; procProgress = 0f; screen = "detail"
+            store.update(id) { it.status = if (error == null) Meeting.STATUS_DONE else Meeting.STATUS_FAILED }
+            lastError = error; processing = false; procStep = ""; listVersion++
+            screen = "detail"
         }
     }
 
@@ -193,8 +205,8 @@ class AppState(val store: Store, val scope: CoroutineScope) {
     fun testAi() {
         aiTest = "test ediliyor..."
         scope.launch {
-            val r = withContext(Dispatchers.IO) { Api.ask("Tek kelimeyle yanit ver: calisiyor", "test", store.nvidiaModel()) }
-            aiTest = r.fold(onSuccess = { "NVIDIA yanit verdi" }, onFailure = { "Hata: ${it.message}" })
+            val r = withContext(Dispatchers.IO) { Api.ask("Tek kelimeyle yanit ver: calisiyor", "test", store.claudeModel()) }
+            aiTest = r.fold(onSuccess = { "Claude yanit verdi" }, onFailure = { "Hata: ${it.message}" })
         }
     }
 }
@@ -208,6 +220,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
         state = AppState(Store(this), MainScope())
+        Api.claudeKey = state.store.claudeKey()
         val launcher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { map ->
             if (map.values.all { it }) bindSvc() else state.toast = "Mikrofon izni gerekli"
         }
@@ -424,7 +437,7 @@ fun DetailScreen(state: AppState) {
             Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).clickable { val i = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, m.summary.ifBlank { m.transcript }) }; ctx.startActivity(Intent.createChooser(i, "Paylas")) }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Share, null, tint = S.muted, modifier = Modifier.size(18.dp)) }
         })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Row(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { MetaChip("S " + fmtDur(m.durationMs)); MetaChip("16000Hz"); MetaChip("nvidia") }
+            Row(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { MetaChip("S " + fmtDur(m.durationMs)); MetaChip("16000Hz"); MetaChip("claude") }
             if (m.summary.isNotBlank()) Section("AI OZET", S.purple, S.purpleDeep) {
                 Text(m.summary, fontSize = 12.sp, lineHeight = 20.sp, color = Color(0xFFC9C3D4))
                 if (m.topics().isNotEmpty()) { Spacer(Modifier.height(12.dp)); Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) { m.topics().forEach { Text(it, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = S.purple, modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(S.purple.copy(alpha = 0.12f)).border(1.dp, S.purple.copy(alpha = 0.2f), RoundedCornerShape(99.dp)).padding(horizontal = 11.dp, vertical = 5.dp)) } } }
@@ -470,7 +483,7 @@ fun DetailScreen(state: AppState) {
                 Spacer(Modifier.width(9.dp))
                 Box(Modifier.size(44.dp).clip(CircleShape).background(S.purple).clickable {
                     val q = input.trim(); if (q.isBlank()) return@clickable; input = ""; state.chat.add(true to q)
-                    state.scope.launch { val r = withContext(Dispatchers.IO) { Api.ask(q, m.transcript, state.store.nvidiaModel()) }; state.chat.add(false to r.fold(onSuccess = { it }, onFailure = { "Hata: ${it.message}" })) }
+                    state.scope.launch { val r = withContext(Dispatchers.IO) { Api.ask(q, m.transcript, state.store.claudeModel()) }; state.chat.add(false to r.fold(onSuccess = { it }, onFailure = { "Hata: ${it.message}" })) }
                 }, contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.Send, null, tint = S.purpleDeep, modifier = Modifier.size(18.dp)) }
             }
         }
@@ -498,15 +511,17 @@ fun highlight(text: String, q: String): AnnotatedString {
 
 @Composable
 fun SettingsScreen(state: AppState) {
-    var groq by remember { mutableStateOf(state.store.groqKey()) }; var model by remember { mutableStateOf(state.store.nvidiaModel()) }
+    var groq by remember { mutableStateOf(state.store.groqKey()) }; var model by remember { mutableStateOf(state.store.claudeModel()) }
     Column(Modifier.fillMaxSize()) {
         TopBar("Ayarlar", "Yapilandirma - motor - veri", onBack = { state.screen = "home" })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp)) {
-            SetCard("NVIDIA (OZET + SOHBET)") {
-                Text("Anahtar uygulamaya gomulu - model asagidan degisir", fontFamily = S.mono, fontSize = 9.sp, color = S.green); Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("NVIDIA MODEL", fontFamily = S.mono, fontSize = 8.sp, color = S.dim) }, singleLine = true, colors = tfColors(), modifier = Modifier.fillMaxWidth(), textStyle = TextStyle(color = S.text, fontFamily = S.mono, fontSize = 11.sp)); Spacer(Modifier.height(8.dp))
-                StudioButton("Modeli Kaydet", S.purple, modifier = Modifier.fillMaxWidth(), onClick = { state.store.setNvidiaModel(model); state.toast = "Model kaydedildi" }); Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) { StudioButton("NVIDIA Test", S.panel3, S.text, onClick = { state.testAi() }); Spacer(Modifier.width(10.dp)); state.aiTest?.let { Text(it, fontFamily = S.mono, fontSize = 9.5.sp, color = if (it.startsWith("NVIDIA")) S.green else S.red) } }
+            SetCard("CLAUDE (ÖZET + SORU)") {
+                var key by remember { mutableStateOf(state.store.claudeKey()) }
+                Text("Anahtar: console.anthropic.com (kullanım ücretlidir)", fontFamily = S.mono, fontSize = 9.sp, color = S.muted); Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("CLAUDE API KEY", fontSize = 8.sp, color = S.dim) }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), singleLine = true, colors = tfColors(), modifier = Modifier.fillMaxWidth(), textStyle = TextStyle(color = S.text, fontSize = 11.sp)); Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("MODEL", fontSize = 8.sp, color = S.dim) }, singleLine = true, colors = tfColors(), modifier = Modifier.fillMaxWidth(), textStyle = TextStyle(color = S.text, fontFamily = S.mono, fontSize = 11.sp)); Spacer(Modifier.height(8.dp))
+                StudioButton("Kaydet", S.purple, modifier = Modifier.fillMaxWidth(), onClick = { state.store.setClaudeKey(key.trim()); state.store.setClaudeModel(model.trim()); state.toast = "Kaydedildi" }); Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) { StudioButton("Bağlantıyı dene", S.panel3, S.text, onClick = { state.testAi() }); Spacer(Modifier.width(10.dp)); state.aiTest?.let { Text(it, fontSize = 10.sp, color = if (it.startsWith("Claude yanit")) S.green else S.red) } }
             }
             SetCard("TRANSKRIPSIYON (GROQ WHISPER)") {
                 Text("Ucretsiz anahtar: console.groq.com", fontFamily = S.mono, fontSize = 9.sp, color = S.muted); Spacer(Modifier.height(10.dp))
@@ -773,7 +788,7 @@ fun DetailScreenV2(state: AppState) {
             }, contentAlignment = Alignment.Center) { Icon(Icons.Default.Share, null, tint = S.muted, modifier = Modifier.size(18.dp)) }
         })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { MetaChip("S " + fmtDur(mm.durationMs)); MetaChip(fmtBytes(File(mm.audioPath).length())); MetaChip("16000Hz"); MetaChip("nvidia") }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { MetaChip("S " + fmtDur(mm.durationMs)); MetaChip(fmtBytes(File(mm.audioPath).length())); MetaChip("16000Hz"); MetaChip("claude") }
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp).clip(RoundedCornerShape(14.dp)).background(S.panel).border(1.dp, S.line, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(CircleShape).background(S.purple).clickable {
                     try {
@@ -827,7 +842,7 @@ fun DetailScreenV2(state: AppState) {
                 Spacer(Modifier.width(9.dp))
                 Box(Modifier.size(44.dp).clip(CircleShape).background(S.purple).clickable {
                     val q = input.trim(); if (q.isBlank()) return@clickable; input = ""; state.chat.add(true to q)
-                    state.scope.launch { val r = withContext(Dispatchers.IO) { Api.ask(q, mm.transcript, state.store.nvidiaModel()) }; state.chat.add(false to r.fold(onSuccess = { it }, onFailure = { "Hata: ${it.message}" })) }
+                    state.scope.launch { val r = withContext(Dispatchers.IO) { Api.ask(q, mm.transcript, state.store.claudeModel()) }; state.chat.add(false to r.fold(onSuccess = { it }, onFailure = { "Hata: ${it.message}" })) }
                 }, contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.Send, null, tint = S.purpleDeep, modifier = Modifier.size(18.dp)) }
             }
         }
@@ -1052,7 +1067,7 @@ fun MemoryScreen(state: AppState) {
                 val segs = retrieve(query, allSegments(state)); sources = segs
                 state.scope.launch {
                     val ctx2 = segs.joinToString("\n") { "[" + it.title + " " + it.mm + ":00 K" + it.spk + "] " + it.text }
-                    val r = withContext(Dispatchers.IO) { Api.ask(query, ctx2, state.store.nvidiaModel()) }
+                    val r = withContext(Dispatchers.IO) { Api.ask(query, ctx2, state.store.claudeModel()) }
                     ans = r.fold(onSuccess = { it }, onFailure = { "Hata: " + it.message }); busy = false
                 }
             }, contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.Send, null, tint = S.bg, modifier = Modifier.size(18.dp)) }
@@ -1174,7 +1189,7 @@ fun MemoryScreenV2(state: AppState) {
                     val merged = (sem + lex).distinct()
                     sources = merged
                     val ctx2 = merged.joinToString("\n") { "[" + it.title + " " + it.mm + ":00 K" + it.spk + "] " + it.text }
-                    val r = withContext(Dispatchers.IO) { Api.ask(query, ctx2, state.store.nvidiaModel()) }
+                    val r = withContext(Dispatchers.IO) { Api.ask(query, ctx2, state.store.claudeModel()) }
                     ans = r.fold(onSuccess = { it }, onFailure = { "Hata: " + it.message }); busy = false
                 }
             }, contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.Send, null, tint = S.bg, modifier = Modifier.size(18.dp)) }
@@ -1247,6 +1262,6 @@ fun HomeWithBrain(state: AppState) {
 
 suspend fun embedTextAsync(text: String): List<Float> {
     return withContext(Dispatchers.IO) {
-        Embed.embed(text).getOrNull() ?: embedText(text)
+        embedText(text)
     }
 }

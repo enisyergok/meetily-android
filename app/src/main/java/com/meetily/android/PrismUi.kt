@@ -2,7 +2,16 @@
 // https://github.com/amicalhq/prismical - MIT License, see THIRD_PARTY_NOTICES.md
 package com.meetily.android
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.CalendarContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -21,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -83,54 +94,114 @@ private fun dayLabel(ts: Long): String {
     return SimpleDateFormat("d MMMM yyyy", TR).format(Date(ts))
 }
 
+private data class Event(val title: String, val start: Long)
+
+private fun nextEvents(ctx: Context): List<Event> = runCatching {
+    val now = System.currentTimeMillis()
+    val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+    ContentUris.appendId(uri, now); ContentUris.appendId(uri, now + 24L * 3600 * 1000)
+    val out = mutableListOf<Event>()
+    ctx.contentResolver.query(uri.build(), arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN), null, null, CalendarContract.Instances.BEGIN + " ASC")?.use {
+        while (it.moveToNext() && out.size < 2) out.add(Event(it.getString(0) ?: "Toplantı", it.getLong(1)))
+    }
+    out
+}.getOrDefault(emptyList())
+
+@Composable
+private fun Round(icon: ImageVector, label: String, size: Int = 64, tint: Color = P.fg, onClick: () -> Unit) {
+    Box(Modifier.size(size.dp).clip(CircleShape).background(P.popover).border(1.dp, P.border, CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, tint = tint, modifier = Modifier.size((size * 2 / 5).dp))
+    }
+}
+
+@Composable
+private fun NavItem(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+    Column(Modifier.width(72.dp).clip(RoundedCornerShape(28.dp)).background(if (selected) P.raised else Color.Transparent).clickable(onClick = onClick).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, label, tint = if (selected) P.fg else P.dim, modifier = Modifier.size(22.dp))
+        Text(label, color = if (selected) P.fg else P.dim, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun Pill(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(36.dp)).background(P.popover).border(1.dp, P.border, RoundedCornerShape(36.dp)).padding(5.dp), content = content)
+}
+
 @Composable
 fun PrismHome(state: AppState) {
     val ctx = LocalContext.current
     val meetings = remember(state.processing, state.listVersion) { state.store.list() }
+    var searching by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
+    var allowed by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    val events = remember(allowed) { if (allowed) nextEvents(ctx) else emptyList() }
     val shown = meetings.filter { q.isBlank() || it.title.contains(q, true) || it.transcript.contains(q, true) }
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val greet = if (hour < 12) "Günaydın" else if (hour < 18) "İyi günler" else "İyi akşamlar"
+    fun newNote(title: String? = null) {
+        vibrate(ctx, 60); state.startRecording(ctx)
+        val id = state.selectedId
+        if (title != null && id != null) state.store.update(id) { it.title = title }
+    }
     Box(Modifier.fillMaxSize().background(P.bg)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("👋 $greet", color = P.fg, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconBtn(Icons.Default.Psychology, "Hafıza") { state.screen = "memory" }
-                IconBtn(Icons.Default.People, "Kişiler") { state.screen = "kisiler" }
-                IconBtn(Icons.Default.Settings, "Ayarlar") { state.screen = "settings" }
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("$greet, Enis", color = P.fg, fontSize = 24.sp, modifier = Modifier.weight(1f))
+                Round(Icons.Default.People, "Kişiler", 44) { state.screen = "kisiler" }
+                Spacer(Modifier.width(10.dp))
+                Round(Icons.Default.Settings, "Ayarlar", 44) { state.screen = "settings" }
             }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(P.muted).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Search, null, tint = P.dim, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).border(1.dp, P.border, RoundedCornerShape(20.dp)).padding(14.dp)) {
+                if (!allowed) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CalendarToday, null, tint = P.dim)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Takvimi bağla", color = P.fg, fontSize = 15.sp)
+                        Text("Notlar toplantı adını alsın", color = P.dim, fontSize = 12.sp)
+                    }
+                    Text("Bağla", color = P.bg, fontSize = 13.sp, modifier = Modifier.clip(CircleShape).background(P.fg).clickable { ask.launch(Manifest.permission.READ_CALENDAR) }.padding(horizontal = 18.dp, vertical = 9.dp))
+                } else if (events.isEmpty()) Text("Önümüzdeki 24 saatte toplantı yok.", color = P.dim, fontSize = 13.sp)
+                else events.forEach { e ->
+                    Row(Modifier.fillMaxWidth().clickable { newNote(e.title) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(SimpleDateFormat("HH:mm", TR).format(Date(e.start)), color = P.accent, fontSize = 13.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(e.title, color = P.fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Icon(Icons.Default.Mic, "Kaydet", tint = P.dim, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            if (searching) Row(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.muted).padding(14.dp)) {
                 Field(q, "Notlarda ara...", Modifier.weight(1f)) { q = it }
             }
-            LazyColumn(Modifier.fillMaxSize().padding(top = 12.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
-                if (shown.isEmpty()) item {
-                    Text(if (q.isBlank()) "Henüz not yok. Kayda başlamak için mikrofona dokunun." else "Sonuç bulunamadı.",
-                        color = P.dim, fontSize = 14.sp, modifier = Modifier.padding(top = 48.dp))
-                }
+            if (shown.isEmpty()) Column(Modifier.fillMaxSize().padding(bottom = 80.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Box(Modifier.size(88.dp).clip(CircleShape).background(P.popover), contentAlignment = Alignment.Center) { Icon(Icons.Default.Description, null, tint = P.dim, modifier = Modifier.size(36.dp)) }
+                Text(if (q.isBlank()) "Henüz not yok" else "Sonuç bulunamadı", color = P.fg, fontSize = 22.sp, modifier = Modifier.padding(top = 20.dp, bottom = 20.dp))
+                if (q.isBlank()) Text("+  Yeni not", color = P.bg, fontSize = 17.sp, modifier = Modifier.clip(RoundedCornerShape(18.dp)).background(P.fg).clickable { newNote() }.padding(horizontal = 28.dp, vertical = 18.dp))
+            } else LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), contentPadding = PaddingValues(bottom = 110.dp)) {
                 shown.groupBy { dayLabel(it.createdAt) }.forEach { (label, list) ->
-                    item(key = label) { Text(label, color = P.dim, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
+                    item(key = label) { Text(label, color = P.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)) }
                     items(list, key = { it.id }) { m ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { state.chat.clear(); state.selectedId = m.id; state.screen = "detail" }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("📝", fontSize = 16.sp)
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { state.chat.clear(); state.lastError = null; state.selectedId = m.id; state.screen = "detail" }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(P.popover), contentAlignment = Alignment.Center) { Text("📄", fontSize = 18.sp) }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(m.title, color = P.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(m.title, color = P.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(m.summary.ifBlank { m.transcript }.ifBlank { "Döküm yok" }, color = P.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Spacer(Modifier.width(8.dp))
                             Text(SimpleDateFormat("HH:mm", TR).format(Date(m.createdAt)), color = P.dim, fontSize = 11.sp)
                         }
                     }
                 }
             }
         }
-        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).clip(RoundedCornerShape(14.dp)).background(P.popover).border(1.dp, P.border, RoundedCornerShape(14.dp))
-            .clickable { vibrate(ctx, 60); state.startRecording(ctx) }.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Mic, null, tint = P.accent, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Yeni kayıt", color = P.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Pill {
+                NavItem(Icons.Default.Home, "Ana sayfa", !searching) { searching = false; q = "" }
+                NavItem(Icons.Default.Search, "Ara", searching) { searching = true }
+                NavItem(Icons.Default.AutoAwesome, "Sor", false) { state.screen = "memory" }
+            }
+            Round(Icons.Default.Add, "Yeni not") { newNote() }
         }
     }
 }
@@ -186,6 +257,7 @@ fun PrismDetail(state: AppState) {
     var q by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var playing by remember { mutableStateOf(false) }
     var pos by remember { mutableStateOf(0f) }
@@ -201,23 +273,34 @@ fun PrismDetail(state: AppState) {
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Vazgeç") } })
 
     Column(Modifier.fillMaxSize().background(P.bg).imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Geri") { state.screen = "home" }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(P.popover), contentAlignment = Alignment.Center) { Text("📄", fontSize = 30.sp) }
             Spacer(Modifier.weight(1f))
-            IconBtn(Icons.Default.AccountTree, "Zihin haritası") { state.screen = "map" }
-            IconBtn(Icons.Default.ContentCopy, "Kopyala") { clipboard.setText(AnnotatedString(text)); state.toast = "Panoya kopyalandı" }
-            IconBtn(Icons.Default.Share, "Paylaş") {
-                val i = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }
-                ctx.startActivity(Intent.createChooser(i, "Paylaş"))
+            Box {
+                Round(Icons.Default.MoreHoriz, "Menü", 44) { menu = true }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Claude'da aç") }, onClick = { menu = false; openInClaude(ctx, m) })
+                    DropdownMenuItem(text = { Text("Zihin haritası") }, onClick = { menu = false; state.screen = "map" })
+                    DropdownMenuItem(text = { Text("Kopyala") }, onClick = { menu = false; clipboard.setText(AnnotatedString(text)); state.toast = "Panoya kopyalandı" })
+                    DropdownMenuItem(text = { Text("Paylaş") }, onClick = {
+                        menu = false
+                        val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }
+                        ctx.startActivity(Intent.createChooser(send, "Paylaş"))
+                    })
+                    DropdownMenuItem(text = { Text("Sil", color = P.rec) }, onClick = { menu = false; confirm = true })
+                }
             }
-            IconBtn(Icons.Default.Delete, "Sil") { confirm = true }
         }
         Text(m.title, color = P.fg, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp))
         Text(dayLabel(m.createdAt) + " · " + fmtDur(m.durationMs), color = P.dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(10.dp)).background(P.muted).padding(3.dp)) {
-            listOf("Not", "Döküm", "Sor").forEachIndexed { i, name ->
-                Text(name, color = if (tab == i) P.fg else P.dim, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (tab == i) P.raised else Color.Transparent).clickable { tab = i }.padding(horizontal = 18.dp, vertical = 7.dp))
+        if (state.processing) Text(state.procStep + "...", color = P.accent, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+        state.lastError?.let { err ->
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp, P.rec, RoundedCornerShape(14.dp)).padding(12.dp)) {
+                Text(err, color = P.fg, fontSize = 13.sp)
+                Row {
+                    TextButton(onClick = { state.process(m.id) }) { Text("Tekrar dene") }
+                    TextButton(onClick = { state.screen = "settings" }) { Text("Ayarlar") }
+                }
             }
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp)) {
@@ -266,6 +349,7 @@ fun PrismDetail(state: AppState) {
                 }
             }
         }
+        if (tab == 1) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(14.dp)).background(P.popover).border(1.dp, P.border, RoundedCornerShape(14.dp)).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Oynat", P.accent) {
                 try {
@@ -278,6 +362,16 @@ fun PrismDetail(state: AppState) {
             Slider(value = pos.coerceIn(0f, dur), onValueChange = { pos = it; player?.seekTo(it.toInt()) }, valueRange = 0f..dur, modifier = Modifier.weight(1f))
             Text(fmtDur(pos.toLong()), color = P.dim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp))
         }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Round(Icons.AutoMirrored.Filled.ArrowBack, "Geri", 56) { if (tab != 0) tab = 0 else state.screen = "home" }
+            Pill {
+                NavItem(Icons.Default.AutoFixHigh, "Özetle", false) { tab = 0; state.process(m.id) }
+                NavItem(Icons.Default.AutoAwesome, "Sor", tab == 2) { tab = 2 }
+                NavItem(Icons.Default.GraphicEq, "Döküm", tab == 1) { tab = 1 }
+            }
+            Round(Icons.Default.Mic, "Yeni kayıt", 56) { vibrate(ctx, 60); state.chat.clear(); state.startRecording(ctx) }
+        }
     }
 }
 
@@ -286,4 +380,12 @@ fun PrismBack(state: AppState) {
     BackHandler(enabled = state.screen != "home" && !state.processing) {
         state.screen = if (state.screen == "map") "detail" else "home"
     }
+}
+
+private fun openInClaude(ctx: Context, m: Meeting) {
+    val prompt = "Aşağıdaki toplantı dökümünü Türkçe özetle; kararları ve yapılacakları (kim, ne zaman) listele.\n\n" +
+        "Toplantı: " + m.title + "\n\n" + m.transcript.ifBlank { m.summary }
+    val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, prompt) }
+    try { ctx.startActivity(Intent(send).setPackage("com.anthropic.claude")) }
+    catch (e: ActivityNotFoundException) { ctx.startActivity(Intent.createChooser(send, "Claude ile paylaş")) }
 }
