@@ -342,7 +342,7 @@ fun PrismDetail(state: AppState) {
                     if (question.isNotEmpty()) {
                         input = ""; state.chat.add(true to question)
                         state.scope.launch {
-                            val r = withContext(Dispatchers.IO) { Api.ask(question, m.transcript, state.store.nvidiaModel()) }
+                            val r = withContext(Dispatchers.IO) { Api.ask(question, m.transcript, state.store.claudeModel()) }
                             state.chat.add(false to r.fold(onSuccess = { it }, onFailure = { "Hata: ${it.message}" }))
                         }
                     }

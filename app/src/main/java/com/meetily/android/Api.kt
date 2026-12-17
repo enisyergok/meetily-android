@@ -61,7 +61,7 @@ object Api {
         } catch (e: Exception) { Result.failure(e) }
     }
 
-    // ── Ozet + basliklar + aksiyonlar + kararlar (NVIDIA, gomulu anahtar). ──
+    // ── Ozet + basliklar + aksiyonlar + kararlar (Claude). ──
     fun summarize(transcript: String, model: String): Result<SummaryResult> {
         val system = """Sen profesyonel bir toplanti asistanisin. Verilen Turkce transkripti analiz et ve YALNIZCA gecerli JSON dondur, baska aciklama ekleme:
 {"summary":"2-3 cumle ozet","topics":["baslik1","baslik2"],"actions":[{"task":"gorev","assignee":"kisi","deadline":"tarih veya bos","priority":"KRITIK|YUKSEK|ORTA"}],"decisions":["karar1"]}
@@ -69,7 +69,7 @@ Eger bir alan yoksa bos birak ama JSON yapisini koru."""
         return chat(system, "Transkript:\n$transcript", model).map { raw -> parseSummary(raw) }
     }
 
-    // ── AI sohbet: transkript baglaminda soru-cevap (NVIDIA). ──
+    // ── AI sohbet: transkript baglaminda soru-cevap (Claude). ──
     fun ask(question: String, transcript: String, model: String): Result<String> {
         val system = "Sen Meetily adli bir toplanti asistanisin. Asagidaki transkripte dayanarak kisa, net, Turkce yanitla. Transkritte olmayan bilgi uydurma."
         val user = "TOPLANTI TRANSKRIPTI:\n$transcript\n\nSORU: $question"
