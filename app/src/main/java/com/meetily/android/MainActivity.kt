@@ -118,11 +118,11 @@ import java.util.Date
 import java.util.Locale
 
 private object S {
-    val bg = Color(0xFF100E13); val panel = Color(0xFF1A1720); val panel2 = Color(0xFF211D29)
-    val panel3 = Color(0xFF282334); val line = Color(0xFF2A2633); val line2 = Color(0xFF3A3545)
-    val text = Color(0xFFECE8F2); val muted = Color(0xFF8F8A99); val dim = Color(0xFF5C5766)
-    val amber = Color(0xFFFFB454); val purple = Color(0xFFD0BCFF); val purpleDeep = Color(0xFF4F378B)
-    val green = Color(0xFF7EE8A2); val red = Color(0xFFFF5C5C); val blue = Color(0xFF8AB4FF)
+    val bg = Color(0xFF121215); val panel = Color(0xFF1D1D20); val panel2 = Color(0xFF1D1D20)
+    val panel3 = Color(0xFF26262A); val line = Color(0xFF29292C); val line2 = Color(0xFF34343A)
+    val text = Color(0xFFE3E4E6); val muted = Color(0xFF868688); val dim = Color(0xFF68686C)
+    val amber = Color(0xFFFBBF24); val purple = Color(0xFF969CFF); val purpleDeep = Color(0xFF23233A)
+    val green = Color(0xFF69C967); val red = Color(0xFFFF6369); val blue = Color(0xFF969CFF)
     val mono = FontFamily.Monospace
 }
 
@@ -226,9 +226,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(state: AppState) {
     Box(modifier = Modifier.fillMaxSize().background(S.bg).statusBarsPadding().navigationBarsPadding()) {
+        PrismBack(state)
         when (state.screen) {
-            "home" -> HomeWithBrain(state); "rec" -> RecordingScreenV2(state)
-            "detail" -> DetailWithMap(state); "settings" -> SettingsScreen(state)
+            "home" -> PrismHome(state); "rec" -> PrismRecording(state)
+            "detail" -> PrismDetail(state); "settings" -> SettingsScreen(state)
             "map" -> MapScreen(state)
             "canli" -> LiveScreen(state)
             "memory" -> MemoryScreenV2(state)
